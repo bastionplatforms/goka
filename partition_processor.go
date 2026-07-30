@@ -397,6 +397,19 @@ func (pp *PartitionProcessor) run(ctx context.Context) (rerr error) {
 	defer updateHwmStatsTicker.Stop()
 
 	for {
+		// Check the context before looking at the input channels. The select below
+		// picks a ready case at random, so without this the processor keeps taking
+		// messages that are already buffered in pp.input after the context was
+		// cancelled. Those messages would be processed with a context that is
+		// already Done, which fails every callback that respects it, and they are
+		// going to be redelivered to the next owner of the partition anyway.
+		select {
+		case <-ctx.Done():
+			pp.log.Debugf("exiting, context is cancelled")
+			return
+		default:
+		}
+
 		select {
 		case ev, isOpen := <-pp.input:
 			// channel already closed, ev will be nil
