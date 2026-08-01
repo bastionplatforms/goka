@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,6 +106,38 @@ func TestPartitionProcessor_FailWithCancelledContext(t *testing.T) {
 	require.Error(t, waitRun(), "run must report the processing error")
 	require.False(t, resumedAfterFail, "Fail must stop the callback by panicking")
 	require.Empty(t, committed(), "offset of a failed message must not be committed")
+}
+
+// TestPartitionProcessor_NoProcessingAfterCancel verifies that messages which
+// are already buffered in the input channel are left alone once the run context
+// has been cancelled, e.g. because a rebalance revoked the partition.
+//
+// Their offsets are not committed either way, so the next owner of the partition
+// receives them again. Processing them regardless only means running callbacks
+// with a context that is already Done.
+func TestPartitionProcessor_NoProcessingAfterCancel(t *testing.T) {
+	var processed int64
+
+	cb := func(ctx Context, msg interface{}) {
+		atomic.AddInt64(&processed, 1)
+	}
+
+	pp, committed := newTestPartitionProcessor(t, cb)
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	// buffer the messages before the processor starts consuming them, so all of
+	// them are pending when the context gets cancelled
+	for offset := int64(0); offset < 5; offset++ {
+		pp.input <- &message{topic: "input", partition: 0, offset: offset, key: "key", value: []byte("1")}
+	}
+	cancel()
+
+	waitRun := runPartitionProcessor(t, pp, ctx)
+	waitRun()
+
+	require.Zero(t, atomic.LoadInt64(&processed), "buffered messages must not be processed after the context was cancelled")
+	require.Empty(t, committed(), "no offset must be committed for unprocessed messages")
 }
 
 // TestPartitionProcessor_SuccessWithCancelledContext verifies the counterpart of
